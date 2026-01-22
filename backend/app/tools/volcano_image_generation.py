@@ -227,12 +227,15 @@ def download_and_save_image(image_url: str, prompt: str = "") -> str:
         if not ext.startswith("."):
             ext = ".png"
         
-        # 生成唯一文件名：时间戳_随机ID_提示词前20字符
+        # 生成唯一文件名：时间戳_随机ID_提示词摘要
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         unique_id = str(uuid.uuid4())[:8]
-        # 清理提示词，只保留字母数字和空格，用于文件名
-        safe_prompt = "".join(c if c.isalnum() or c in (" ", "-", "_") else "" for c in prompt[:30])
-        safe_prompt = safe_prompt.replace(" ", "_")
+        # 清理提示词：只保留 ASCII 字母数字（过滤中文，避免 URL 编码后文件名过长）
+        safe_prompt = "".join(c if c.isascii() and (c.isalnum() or c in (" ", "-", "_")) else "" for c in prompt[:40])
+        safe_prompt = safe_prompt.replace(" ", "_").strip("_")
+        # 限制长度，确保文件名总长不超过200字节（留余量给路径前缀）
+        if len(safe_prompt) > 50:
+            safe_prompt = safe_prompt[:50]
         filename = f"volcano_{timestamp}_{unique_id}_{safe_prompt}{ext}" if safe_prompt else f"volcano_{timestamp}_{unique_id}{ext}"
         
         file_path = IMAGES_DIR / filename

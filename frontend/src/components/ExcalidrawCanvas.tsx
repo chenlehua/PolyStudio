@@ -762,17 +762,81 @@ export const ExcalidrawCanvas = forwardRef<ExcalidrawCanvasHandle, Props>(
         add3DModelPreview: async ({ previewUrl, modelUrl, format, mtlUrl, textureUrl }) => {
           if (!api) return
 
-          // 将预览图作为普通图片添加到画板
-          const img = new Image()
-          img.crossOrigin = 'anonymous'
+          // 检查预览URL是否是有效的图片（不是.glb/.obj文件）
+          const isValidImageUrl = (url: string) => {
+            const lower = url.toLowerCase()
+            return !lower.endsWith('.glb') && !lower.endsWith('.obj') && !lower.endsWith('.mtl')
+          }
 
-          const { width, height } = await new Promise<{ width: number; height: number }>(
-            (resolve) => {
+          // 如果预览URL不是有效图片，尝试找到对应的preview文件
+          let actualPreviewUrl = previewUrl
+          if (!isValidImageUrl(previewUrl)) {
+            // 尝试查找同目录下的 preview.png 或 preview.jpg
+            const basePath = previewUrl.substring(0, previewUrl.lastIndexOf('/'))
+            actualPreviewUrl = `${basePath}/preview.png`
+            console.log('预览URL不是图片，尝试使用:', actualPreviewUrl)
+          }
+
+          // 将预览图转换为 base64 dataURL（Excalidraw需要完整的dataURL或base64）
+          const fetchImageAsDataURL = async (url: string): Promise<string> => {
+            try {
+              const response = await fetch(url)
+              if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`)
+              }
+              const blob = await response.blob()
+              return new Promise((resolve, reject) => {
+                const reader = new FileReader()
+                reader.onloadend = () => resolve(reader.result as string)
+                reader.onerror = reject
+                reader.readAsDataURL(blob)
+              })
+            } catch (e) {
+              console.warn('获取预览图失败:', url, e)
+              throw e
+            }
+          }
+
+          let imageDataURL: string
+          let width = 400
+          let height = 400
+
+          try {
+            // 获取图片并转换为base64
+            imageDataURL = await fetchImageAsDataURL(actualPreviewUrl)
+
+            // 获取图片尺寸
+            const img = new Image()
+            const dimensions = await new Promise<{ width: number; height: number }>((resolve) => {
               img.onload = () => resolve({ width: img.naturalWidth || 400, height: img.naturalHeight || 400 })
               img.onerror = () => resolve({ width: 400, height: 400 })
-              img.src = previewUrl
+              img.src = imageDataURL
+            })
+            width = dimensions.width
+            height = dimensions.height
+          } catch (e) {
+            // 如果获取失败，创建一个占位图
+            console.warn('无法加载预览图，使用占位图:', e)
+            // 创建一个带有"3D"文字的占位图
+            const canvas = document.createElement('canvas')
+            canvas.width = 200
+            canvas.height = 200
+            const ctx = canvas.getContext('2d')
+            if (ctx) {
+              ctx.fillStyle = '#e0e0e0'
+              ctx.fillRect(0, 0, 200, 200)
+              ctx.fillStyle = '#666'
+              ctx.font = 'bold 48px Arial'
+              ctx.textAlign = 'center'
+              ctx.textBaseline = 'middle'
+              ctx.fillText('3D', 100, 90)
+              ctx.font = '16px Arial'
+              ctx.fillText(format.toUpperCase(), 100, 130)
             }
-          )
+            imageDataURL = canvas.toDataURL('image/png')
+            width = 200
+            height = 200
+          }
 
           const maxW = 300
           const scale = width > 0 ? Math.min(1, maxW / width) : 1
@@ -782,10 +846,13 @@ export const ExcalidrawCanvas = forwardRef<ExcalidrawCanvasHandle, Props>(
           const fileId = generateId('3d_preview')
           const created = Date.now()
 
+          // 从dataURL中检测MIME类型
+          const mimeType = imageDataURL.startsWith('data:image/png') ? 'image/png' : 'image/jpeg'
+
           const file: ExcalidrawFile = {
             id: fileId,
-            dataURL: previewUrl,
-            mimeType: 'image/jpeg',
+            dataURL: imageDataURL,
+            mimeType,
             created,
           }
 
@@ -913,14 +980,29 @@ export const ExcalidrawCanvas = forwardRef<ExcalidrawCanvasHandle, Props>(
                 if (selectedElement && selectedElement.type === 'image') {
                   // 尝试从多个字段解析3D模型信息（兼容不同保存方式）
                   let linkData: any = null
-                  
+
+                  // HTML实体解码函数（Excalidraw可能会对link字段进行HTML编码）
+                  const decodeHtmlEntities = (str: string): string => {
+                    const textarea = document.createElement('textarea')
+                    textarea.innerHTML = str
+                    return textarea.value
+                  }
+
                   // 方式1: 从link字段解析（字符串格式）
                   if (selectedElement.link && typeof selectedElement.link === 'string') {
                     try {
+                      // 先尝试直接解析
                       linkData = JSON.parse(selectedElement.link)
                       console.log('从link字段解析3D模型信息:', linkData)
                     } catch (e) {
-                      console.warn('解析link字段失败:', selectedElement.link, e)
+                      // 如果失败，尝试HTML实体解码后再解析
+                      try {
+                        const decoded = decodeHtmlEntities(selectedElement.link)
+                        linkData = JSON.parse(decoded)
+                        console.log('从link字段(HTML解码后)解析3D模型信息:', linkData)
+                      } catch (e2) {
+                        console.warn('解析link字段失败:', selectedElement.link, e2)
+                      }
                     }
                   }
                   
